@@ -30,6 +30,7 @@ struct ParsedInput {
     var end: Date?      // 끝 시각. "10시~12시"처럼 범위를 썼을 때만
     var endDay: Date? = nil            // 여러 날 일정의 마지막 날 ("20일~22일", "2박 3일")
     var recurrence: Recurrence? = nil  // 반복 규칙 ("매주 월수금")
+    var fromPeriod = false             // 기간을 쓴 반복인지 ("1월 28일부터 2월 28일까지 평일")
 
     var hasTime: Bool { start != nil }
     var isPeriod: Bool { endDay != nil }
@@ -37,7 +38,7 @@ struct ParsedInput {
     // 자동 판단 규칙: 시간이 있으면 둘 다, 여러 날 기간이면 일정만, 나머지는 미리알림만
     var suggestedKind: EntryKind {
         if hasTime { return .both }
-        if isPeriod { return .eventOnly }
+        if isPeriod || fromPeriod { return .eventOnly }
         return .reminderOnly
     }
 }
@@ -193,9 +194,18 @@ enum KoreanDateParser {
             endDay = calendar.date(byAdding: .day, value: n - 1, to: first)
         }
 
+        // 기간 뒤에 '평일'이나 '주말'만 쓰면 그 요일에만 ("1월 28일부터 2월 28일까지 평일 현장실습")
+        if recurrence == nil, endDay != nil,
+           let m = find(#"(?<![가-힣])(평일|주말)(?![가-힣])"#, in: rest) {
+            recurrence = Recurrence(frequency: .weekly, weekdays: m.groups[1] == "주말" ? [7, 1] : [2, 3, 4, 5, 6])
+            cut(&rest, m.range)
+        }
+
         // 9) 반복 + 기간이면, 기간의 끝을 반복이 끝나는 날로 본다
         //    ("12월 1일~31일 매일 운동" → 12월 1일부터 31일까지 매일)
+        var fromPeriod = false
         if var r = recurrence, let last = endDay {
+            fromPeriod = true
             if r.until == nil { r.until = endOfDay(last, calendar: calendar) }
             recurrence = r
             endDay = nil
@@ -222,7 +232,7 @@ enum KoreanDateParser {
         while let first = words.first, leftovers.contains(first) { words.removeFirst() }
         while let last = words.last, leftovers.contains(last) { words.removeLast() }
         let title = words.joined(separator: " ")
-        return ParsedInput(title: title, day: day, start: start, end: end, endDay: endDay, recurrence: recurrence)
+        return ParsedInput(title: title, day: day, start: start, end: end, endDay: endDay, recurrence: recurrence, fromPeriod: fromPeriod)
     }
 
     // 날짜 뒤에 붙는 말: "까지", "까지만", "부터", "에", "에는" (띄어 써도 된다)

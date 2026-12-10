@@ -155,6 +155,8 @@ struct InputView: View {
         var parts = [recurrence.summary(firstDay: parsed.day)]
         if let start = parsed.start {
             parts[0] += " " + Self.timeFormatter.string(from: start) + endTimeText(parsed, start)
+        } else if model.kind != .reminderOnly {
+            parts[0] += " 하루 종일"
         }
         if let first = parsed.day {
             parts.append(Self.dateFormatter.string(from: first) + "부터")
