@@ -50,8 +50,24 @@ enum KoreanDateParser {
         var rest = text
         let today = calendar.startOfDay(for: now)
 
-        // 1) 반복 읽기 ("매주 월수금", "매달", "12월까지", "10번")
-        var recurrence = parseRecurrence(&rest, today: today, calendar: calendar)
+        // 0) "다음주 평일", "이번주 주말만" — 그 주의 평일(주말)마다
+        var weekSpan: (first: Date, last: Date)?
+        var weekSpanRule: Recurrence?
+        if let m = find(#"(이번\s*주|다음\s*주|담주|다다음\s*주)\s*(평일|주말)(?:\s*(?:마다|에만|만))?(?![가-힣])"#, in: rest) {
+            let weekend = m.groups[2] == "주말"
+            let (w1, w2) = weekend ? (7, 1) : (2, 6)
+            if var first = weekdayInWeek(w1, prefix: m.groups[1], today: today, calendar: calendar),
+               let last = weekdayInWeek(w2, prefix: m.groups[1], today: today, calendar: calendar),
+               last >= today {
+                first = max(first, today)  // 이번 주 월요일이 이미 지났으면 오늘부터
+                weekSpan = (first, last)
+                weekSpanRule = Recurrence(frequency: .weekly, weekdays: weekend ? [7, 1] : [2, 3, 4, 5, 6])
+                cut(&rest, m.range)
+            }
+        }
+
+        // 1) 반복 읽기 ("매주 월수금", "매달", "12월까지", "10번", "평일만")
+        var recurrence = parseRecurrence(&rest, today: today, calendar: calendar) ?? weekSpanRule
 
         // 2) 시간 읽기 — 범위("10시~12시")를 먼저, 없으면 단일 시간("3시")
         var startTime: ClockTime?
@@ -73,7 +89,7 @@ enum KoreanDateParser {
         // 3) 여러 날 기간 읽기 ("11월 20일~22일", "12/24~12/26", "금~일")
         var day: Date?
         var endDay: Date?
-        if let period = parsePeriod(&rest, today: today, calendar: calendar) {
+        if let period = parsePeriod(&rest, today: today, calendar: calendar) ?? weekSpan {
             day = period.first
             endDay = period.last
         }
@@ -188,6 +204,19 @@ enum KoreanDateParser {
             endDay = nil
         }
 
+        // 10) 요일 반복인데 첫날이 그 요일이 아니면, 다음에 오는 그 요일로 옮긴다
+        //     ("12월 12일(토)부터 평일만" → 14일(월)부터)
+        if let r = recurrence, r.frequency == .weekly, !r.weekdays.isEmpty, let first = day,
+           !r.weekdays.contains(calendar.component(.weekday, from: first)),
+           let offset = (1..<7).first(where: { n in
+               calendar.date(byAdding: .day, value: n, to: first)
+                   .map { r.weekdays.contains(calendar.component(.weekday, from: $0)) } ?? false
+           }) {
+            day = calendar.date(byAdding: .day, value: offset, to: first)
+            start = start.flatMap { calendar.date(byAdding: .day, value: offset, to: $0) }
+            end = end.flatMap { calendar.date(byAdding: .day, value: offset, to: $0) }
+        }
+
         var words = rest.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let leftovers: Set = ["까지", "까지만", "까지는", "부터", "에", "에는", "에서"]
         while let first = words.first, leftovers.contains(first) { words.removeFirst() }
@@ -211,10 +240,10 @@ enum KoreanDateParser {
     private static func parseRecurrence(_ rest: inout String, today: Date, calendar: Calendar) -> Recurrence? {
         var recurrence: Recurrence?
 
-        if let m = find(#"매\s*평일|평일\s*마다"#, in: rest) {
+        if let m = find(#"매\s*평일|평일\s*(?:마다|에만|만)(?![가-힣])"#, in: rest) {
             recurrence = Recurrence(frequency: .weekly, weekdays: [2, 3, 4, 5, 6])
             cut(&rest, m.range)
-        } else if let m = find(#"매\s*주말|주말\s*마다"#, in: rest) {
+        } else if let m = find(#"매\s*주말|주말\s*(?:마다|에만|만)(?![가-힣])"#, in: rest) {
             recurrence = Recurrence(frequency: .weekly, weekdays: [7, 1])
             cut(&rest, m.range)
         } else if let m = find(#"(매\s*주|격\s*주|(\d{1,2})\s*주\s*마다)\s*"# + dayBlock + #"?(?:마다)?"#, in: rest) {
@@ -331,6 +360,47 @@ enum KoreanDateParser {
                 cut(&rest, m.range)
                 return (first, last)
             }
+        }
+
+        // 그 밖의 "A부터 B까지" ("내일부터 일요일까지", "12/14부터 12/18까지", "오늘부터 12월 20일까지")
+        let expr = #"((?:이번|다음|다다음)\s*주\s*[월화수목금토일](?:요일|욜)?|담주\s*[월화수목금토일](?:요일|욜)?|[월화수목금토일](?:요일|욜)?|오늘|내일|낼|모레|글피|\d{1,2}월\s*\d{1,2}일|\d{1,2}/\d{1,2}|\d{1,2}일)"#
+        if let m = find(#"(?<![\d/가-힣])"# + expr + #"\s*부터\s*"# + expr + #"\s*까지(?:만|는)?(?=\s|$)"#, in: rest),
+           let first = resolveDate(m.groups[1], after: nil, today: today, calendar: calendar),
+           let last = resolveDate(m.groups[2], after: first, today: today, calendar: calendar),
+           last >= first {
+            // 같은 날이면 ("모레(토)부터 토요일까지") 아래에서 하루짜리로 바뀐다
+            cut(&rest, m.range)
+            return (first, last)
+        }
+        return nil
+    }
+
+    // 날짜 표현 하나를 날짜로 바꾼다. after가 있으면 그 날 이후로 맞춘다 (기간의 끝)
+    private static func resolveDate(_ text: String?, after base: Date?, today: Date, calendar: Calendar) -> Date? {
+        guard let text else { return nil }
+        let t = text.replacing(" ", with: "")
+        let offsets = ["오늘": 0, "내일": 1, "낼": 1, "모레": 2, "글피": 3]
+        if let n = offsets[t] { return calendar.date(byAdding: .day, value: n, to: today) }
+
+        if let m = find(#"^(\d{1,2})(?:월|/)(\d{1,2})일?$"#, in: t),
+           let mo = Int(m.groups[1] ?? ""), let d = Int(m.groups[2] ?? "") {
+            // "12월 20일", "12/20"
+            if let base { return periodEnd(first: base, month: mo, day: d, calendar: calendar) }
+            return monthDay(mo, d, today: today, calendar: calendar)
+        }
+        if let m = find(#"^(\d{1,2})일$"#, in: t), let d = Int(m.groups[1] ?? "") {
+            // "20일" — 끝이면 시작과 같은 달 (지났으면 다음 달)
+            if let base { return periodEnd(first: base, month: nil, day: d, calendar: calendar) }
+            return dayOfMonth(d, today: today, calendar: calendar)
+        }
+        if let m = find(#"^(이번주|다음주|다다음주|담주)?([월화수목금토일])"#, in: t),
+           let w = weekdayNumber(m.groups[2]) {
+            if let prefix = m.groups[1] {
+                return weekdayInWeek(w, prefix: prefix, today: today, calendar: calendar)
+            }
+            // "금요일" — 시작이면 오늘부터, 끝이면 시작 날부터 가장 가까운 그 요일
+            let from = base ?? today
+            return calendar.date(byAdding: .day, value: (w - calendar.component(.weekday, from: from) + 7) % 7, to: from)
         }
         return nil
     }
