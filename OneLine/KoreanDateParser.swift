@@ -70,6 +70,15 @@ enum KoreanDateParser {
         // 1) 반복 읽기 ("매주 월수금", "매달", "12월까지", "10번", "평일만")
         var recurrence = parseRecurrence(&rest, today: today, calendar: calendar) ?? weekSpanRule
 
+        // 1.5) 바로 뒤에 시간이 오는 요일 한 글자 ("금 7시 회식", "수 오후 3시")
+        //      시간이 없으면 요일로 보지 않는다 ("금 모으기", "일 끝나고")
+        var bareWeekday: Int?
+        if let m = find(#"(?<![가-힣\d~\-–])(?<![~\-–]\s)(?<!주)(?<!주\s)(?<!주\s\s)([월화수목금토일])(?=\s+(?:오전|오후|아침|점심|저녁|밤|새벽)?\s*\d{1,2}\s*(?:시|:\d))"#, in: rest),
+           let n = weekdayNumber(m.groups[1]) {
+            bareWeekday = n
+            cut(&rest, m.range)
+        }
+
         // 2) 시간 읽기 — 범위("10시~12시")를 먼저, 없으면 단일 시간("3시")
         var startTime: ClockTime?
         var endTime: ClockTime?
@@ -114,6 +123,11 @@ enum KoreanDateParser {
 
         if day != nil {
             // 기간에서 이미 날짜를 읽었다
+        } else if let target = bareWeekday {
+            // "금 7시" — 가장 가까운 그 요일 (오늘 포함)
+            let delta = (target - calendar.component(.weekday, from: today) + 7) % 7
+            day = calendar.date(byAdding: .day, value: delta, to: today)
+            dayIsBareWeekday = true
         } else if let m = find(#"(?<!\d)(\d{1,2})월\s*(\d{1,2})일"# + particle, in: rest)
             ?? find(#"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])"# + particle, in: rest),
            let month = Int(m.groups[1] ?? ""), let d = Int(m.groups[2] ?? ""),

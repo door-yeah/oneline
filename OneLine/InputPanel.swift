@@ -7,17 +7,22 @@ import SwiftUI
 final class InputModel {
     var text = "" {
         didSet {
-            parsed = KoreanDateParser.parse(text)
+            // "#공유" 같은 태그는 떼어 두고, 나머지 문장에서 날짜를 읽는다
+            let split = CalendarTag.extract(text)
+            tag = split.tag
+            parsed = KoreanDateParser.parse(split.rest)
             if text != oldValue { message = nil }
         }
     }
     private(set) var parsed = KoreanDateParser.parse("")
+    private(set) var tag: String?  // 고른 캘린더 이름 (#뒤 글자)
     var manualKind: EntryKind? {   // Tab으로 직접 고른 종류 (없으면 자동 판단)
         didSet { message = nil }
     }
     var message: String?           // 오류 안내
     var isDone = false             // "추가됨" 표시 중
     var focusTick = 0              // 값이 바뀌면 입력칸에 커서를 둔다
+    var isPresented = false        // 물방울처럼 퍼지며 나타나는 애니메이션 상태
 
     var kind: EntryKind { manualKind ?? parsed.suggestedKind }
 
@@ -59,16 +64,31 @@ final class InputPanelController: NSObject, NSWindowDelegate {
                                          y: frame.minY + frame.height * 0.68 - size.height / 2))
         }
 
-        panel.alphaValue = 0
+        // 작은 물방울에서 시작해 옆으로 퍼지며 열린다 (모양은 InputView가 그린다)
+        model.isPresented = false
+        panel.alphaValue = 1
         panel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            panel.animator().alphaValue = 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        Task { @MainActor [weak self] in
+            // 한 박자 쉬어서 '작은 물방울' 상태를 먼저 그리게 한다
+            await Task.yield()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.68)) {
+                self?.model.isPresented = true
+            }
         }
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            panel.animator().alphaValue = 0
+        } completionHandler: {
+            Task { @MainActor in
+                panel.orderOut(nil)
+                panel.alphaValue = 1
+            }
+        }
     }
 
     // 다른 곳을 클릭하면 닫는다
@@ -81,7 +101,7 @@ final class InputPanelController: NSObject, NSWindowDelegate {
         model.text = text
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         do {
-            try CalendarService.shared.add(model.parsed, kind: model.kind)
+            try CalendarService.shared.add(model.parsed, kind: model.kind, tag: model.tag)
             withAnimation(.easeOut(duration: 0.15)) { model.isDone = true }
             // 잠깐 "추가됨"을 보여주고 닫는다
             Task { [weak self] in
@@ -95,28 +115,20 @@ final class InputPanelController: NSObject, NSWindowDelegate {
     }
 
     private func makePanel() -> NSPanel {
-        let size = NSSize(width: 640, height: 132)
+        // 물방울이 퍼질 때 살짝 넘쳤다 돌아오는 만큼 창을 여유 있게 잡는다
+        let size = NSSize(width: InputView.size.width + 48, height: InputView.size.height + 48)
         let panel = KeyPanel(contentRect: NSRect(origin: .zero, size: size),
                              styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // 창 전체가 아니라 입력창 모양에만 그림자를 그린다 (InputView에서)
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovableByWindowBackground = true
         panel.delegate = self
-
-        // 반투명 유리 느낌의 배경
-        let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        background.material = .popover
-        background.state = .active
-        background.blendingMode = .behindWindow
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 18
-        background.layer?.cornerCurve = .continuous
-        background.layer?.masksToBounds = true
 
         let view = InputView(
             model: model,
@@ -125,11 +137,9 @@ final class InputPanelController: NSObject, NSWindowDelegate {
             onCancel: { [weak self] in self?.hide() }
         )
         let hosting = NSHostingView(rootView: view)
-        hosting.frame = background.bounds
+        hosting.frame = NSRect(origin: .zero, size: size)
         hosting.autoresizingMask = [.width, .height]
-        background.addSubview(hosting)
-
-        panel.contentView = background
+        panel.contentView = hosting
         return panel
     }
 }

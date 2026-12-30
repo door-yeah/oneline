@@ -12,6 +12,7 @@ enum SettingsKey {
 
 enum CalendarError: LocalizedError {
     case noEventAccess, noReminderAccess, noCalendar, noReminderList
+    case tagNotFound(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,7 @@ enum CalendarError: LocalizedError {
         case .noReminderAccess: return "미리알림 접근 권한이 없어요. 시스템 설정에서 허용해 주세요."
         case .noCalendar: return "일정을 넣을 캘린더가 없어요. 설정에서 골라 주세요."
         case .noReminderList: return "미리알림 목록이 없어요. 설정에서 골라 주세요."
+        case .tagNotFound(let tag): return "'#\(tag)' 캘린더나 목록을 찾지 못했어요."
         }
     }
 }
@@ -92,23 +94,44 @@ final class CalendarService {
         UserDefaults.standard.object(forKey: SettingsKey.alarmMinutes) as? Int ?? 10
     }
 
+    // 어디에 넣을지. #태그가 있으면 이름이 맞는 캘린더·목록, 없으면 설정에서 고른 곳
+    struct Destination {
+        var eventCalendar: EKCalendar?
+        var reminderList: EKCalendar?
+        var tagged: EKCalendar?  // 태그로 고른 캘린더·목록 (미리보기에 보여준다)
+        var tagMatched: Bool { tagged != nil }
+    }
+
+    // #태그로 고른 곳. 태그에 맞는 쪽만 바꾸고, 안 맞는 쪽은 기본 캘린더·목록을 쓴다
+    func destination(for kind: EntryKind, tag: String?) -> Destination {
+        var d = Destination()
+        if kind != .reminderOnly {
+            let tagged = tag.flatMap { CalendarTag.bestMatch($0, in: eventCalendars, name: \.title) }
+            d.eventCalendar = tagged ?? selectedEventCalendar
+            d.tagged = tagged
+        }
+        if kind != .eventOnly {
+            let tagged = tag.flatMap { CalendarTag.bestMatch($0, in: reminderLists, name: \.title) }
+            d.reminderList = tagged ?? selectedReminderList
+            d.tagged = d.tagged ?? tagged
+        }
+        return d
+    }
+
     // 해석된 입력을 캘린더 / 미리알림에 저장한다
-    func add(_ input: ParsedInput, kind: EntryKind) throws {
+    func add(_ input: ParsedInput, kind: EntryKind, tag: String? = nil) throws {
         let title = input.title.isEmpty ? "제목 없음" : input.title
 
         // 저장하기 전에 필요한 것을 모두 확인한다 (한쪽만 만들어지는 일을 줄이기 위해)
-        var eventCalendar: EKCalendar?
-        var reminderList: EKCalendar?
-        if kind != .reminderOnly {
-            guard hasEventAccess else { throw CalendarError.noEventAccess }
-            guard let c = selectedEventCalendar else { throw CalendarError.noCalendar }
-            eventCalendar = c
-        }
-        if kind != .eventOnly {
-            guard hasReminderAccess else { throw CalendarError.noReminderAccess }
-            guard let l = selectedReminderList else { throw CalendarError.noReminderList }
-            reminderList = l
-        }
+        if kind != .reminderOnly, !hasEventAccess { throw CalendarError.noEventAccess }
+        if kind != .eventOnly, !hasReminderAccess { throw CalendarError.noReminderAccess }
+        let destination = destination(for: kind, tag: tag)
+        // 태그를 썼는데 아무 데도 안 맞으면, 엉뚱한 곳에 넣지 않고 멈춘다
+        if let tag, !destination.tagMatched { throw CalendarError.tagNotFound(tag) }
+        if kind != .reminderOnly, destination.eventCalendar == nil { throw CalendarError.noCalendar }
+        if kind != .eventOnly, destination.reminderList == nil { throw CalendarError.noReminderList }
+        let eventCalendar = destination.eventCalendar
+        let reminderList = destination.reminderList
 
         do {
             try saveItems(input, title: title, eventCalendar: eventCalendar, reminderList: reminderList)

@@ -2,6 +2,8 @@ import SwiftUI
 
 // 입력창 화면: 입력칸 + 미리보기 + 단축키 안내
 struct InputView: View {
+    static let size = CGSize(width: 640, height: 132)
+
     @Bindable var model: InputModel
     let shortcutLabel: String
     let onSubmit: (String) -> Void
@@ -14,6 +16,20 @@ struct InputView: View {
     private var chipAnimation: Animation? { reduceMotion ? nil : .snappy(duration: 0.18) }
 
     var body: some View {
+        // 처음엔 작은 물방울(동그라미)이었다가 옆으로 퍼지며 입력창이 된다
+        let shape = RoundedRectangle(cornerRadius: model.isPresented ? 22 : Self.size.height / 2, style: .continuous)
+        content
+            .opacity(model.isPresented ? 1 : 0)
+            .blur(radius: model.isPresented || reduceMotion ? 0 : 8)
+            .frame(width: model.isPresented || reduceMotion ? Self.size.width : Self.size.height, height: Self.size.height)
+            .clipShape(shape)
+            .modifier(GlassBackground(shape: shape))
+            .shadow(color: .black.opacity(model.isPresented ? 0.22 : 0), radius: 16, y: 6)
+            .scaleEffect(model.isPresented || reduceMotion ? 1 : 0.55)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             // 1) 입력칸
             HStack(spacing: 12) {
@@ -51,6 +67,8 @@ struct InputView: View {
 
                 Spacer(minLength: 8)
 
+                destinationLabel
+
                 HStack(spacing: 2) {
                     ForEach(EntryKind.allCases, id: \.self) { kind in
                         chip(kind)
@@ -76,7 +94,7 @@ struct InputView: View {
             .frame(height: 28)
             .background(Color.primary.opacity(0.03))
         }
-        .frame(width: 640, height: 132)
+        .frame(width: Self.size.width, height: Self.size.height)
     }
 
     // MARK: - 작은 조각들
@@ -100,6 +118,32 @@ struct InputView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // #태그로 고른 캘린더: 색 점 + 이름. 못 찾으면 주황색으로 알려준다
+    @ViewBuilder private var destinationLabel: some View {
+        if let tag = model.tag {
+            let destination = CalendarService.shared.destination(for: model.kind, tag: tag)
+            if let calendar = destination.tagged {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Color(cgColor: calendar.cgColor))
+                        .frame(width: 7, height: 7)
+                    Text(calendar.title)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .accessibilityLabel("\(calendar.title)에 추가")
+            } else {
+                Text("#\(tag) 없음")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
@@ -127,7 +171,7 @@ struct InputView: View {
     private var previewText: String {
         if let message = model.message { return message }
         if model.isDone { return "추가됨" }
-        if model.text.trimmingCharacters(in: .whitespaces).isEmpty { return "날짜·시간, 반복(매주 월), 기간(20일~22일)을 함께 쓸 수 있어요" }
+        if model.text.trimmingCharacters(in: .whitespaces).isEmpty { return "날짜·시간, 반복(매주 월), 기간(20일~22일), #캘린더 이름을 함께 쓸 수 있어요" }
 
         let parsed = model.parsed
         if let recurrence = parsed.recurrence {
@@ -254,4 +298,29 @@ struct CommandTextField: NSViewRepresentable {
             }
         }
     }
+}
+
+// 입력창 배경: macOS 26부터는 리퀴드 글라스, 그 전에는 반투명 유리 효과
+private struct GlassBackground<S: Shape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(VisualEffectBackground().clipShape(shape))
+        }
+    }
+}
+
+private struct VisualEffectBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .popover
+        view.state = .active
+        view.blendingMode = .behindWindow
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
